@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -15,13 +18,19 @@ jobs:
         run: |
           echo "Isi repo:"
           ls -la
-          ZIP=$(find . -name '*.zip' -not -path './src/*' | head -n 1)
-          if [ -z "$ZIP" ]; then
+          ZIPS=$(find . -name '*.zip' -not -path './src/*')
+          COUNT=$(echo "$ZIPS" | grep -c . || true)
+          if [ "$COUNT" -eq 0 ]; then
             echo "Tidak ada file .zip di repo. Upload ZIP-nya dulu."
             exit 1
           fi
-          echo "Memakai: $ZIP"
-          unzip -q -o "$ZIP" -d src
+          if [ "$COUNT" -gt 1 ]; then
+            echo "Ada $COUNT file .zip. Sisakan satu saja (yang terbaru), hapus sisanya:"
+            echo "$ZIPS"
+            exit 1
+          fi
+          echo "Memakai: $ZIPS"
+          unzip -q -o "$ZIPS" -d src
 
       - uses: actions/setup-java@v4
         with:
@@ -32,14 +41,17 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build APK debug
+      - name: Build APK
         working-directory: src/android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon -PGITHUB_REPO=${{ github.repository }} -PBUILD_NUMBER=${{ github.run_number }}
+
+      - name: Ganti nama APK
+        run: cp src/android/app/build/outputs/apk/debug/app-debug.apk APK-Cloner.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: APK-Cloner-apk
-          path: src/android/app/build/outputs/apk/debug/app-debug.apk
+          path: APK-Cloner.apk
 
   build-exe:
     runs-on: windows-latest
@@ -49,16 +61,30 @@ jobs:
       - name: Ekstrak ZIP
         run: |
           Get-ChildItem -Recurse -Filter *.zip | Select-Object FullName
-          $zip = Get-ChildItem -Recurse -Filter *.zip | Select-Object -First 1
-          if (-not $zip) {
+          $zips = @(Get-ChildItem -Recurse -Filter *.zip | Where-Object { $_.FullName -notmatch '[\\/]src[\\/]' })
+          if ($zips.Count -eq 0) {
             Write-Error "Tidak ada file .zip di repo. Upload ZIP-nya dulu."
             exit 1
           }
-          Expand-Archive -Path $zip.FullName -DestinationPath src -Force
+          if ($zips.Count -gt 1) {
+            Write-Host "Ada lebih dari 1 file .zip, sisakan satu saja:"
+            $zips | ForEach-Object { Write-Host $_.FullName }
+            Write-Error "Terlalu banyak file .zip"
+            exit 1
+          }
+          Write-Host "Memakai: $($zips[0].FullName)"
+          Expand-Archive -Path $zips[0].FullName -DestinationPath src -Force
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Tulis info versi
+        run: |
+          @"
+          APP_BUILD = ${{ github.run_number }}
+          GITHUB_REPO = "${{ github.repository }}"
+          "@ | Set-Content -Path src/windows/build_info.py
 
       - name: Build EXE
         run: |
@@ -69,3 +95,18 @@ jobs:
         with:
           name: AppLister-exe
           path: dist/AppLister.exe
+
+  release:
+    needs: [build-apk, build-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+
+      - name: Buat release otomatis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -R release
+          gh release create "v1.${{ github.run_number }}" release/APK-Cloner-apk/APK-Cloner.apk release/AppLister-exe/AppLister.exe --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Versi 1.${{ github.run_number }}" --notes "Build otomatis nomor ${{ github.run_number }}" --latest
