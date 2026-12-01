@@ -12,7 +12,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Ekstrak ZIP
-        run: unzip -q -o apk-cloner-github-v2.zip -d src
+        run: |
+          echo "Isi repo:"
+          ls -la
+          ZIP=$(find . -name '*.zip' -not -path './src/*' | head -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "Tidak ada file .zip di repo. Upload ZIP-nya dulu."
+            exit 1
+          fi
+          echo "Memakai: $ZIP"
+          unzip -q -o "$ZIP" -d src
 
       - uses: actions/setup-java@v4
         with:
@@ -38,7 +47,14 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Ekstrak ZIP
-        run: Expand-Archive -Path apk-cloner-github-v2.zip -DestinationPath src -Force
+        run: |
+          Get-ChildItem -Recurse -Filter *.zip | Select-Object FullName
+          $zip = Get-ChildItem -Recurse -Filter *.zip | Select-Object -First 1
+          if (-not $zip) {
+            Write-Error "Tidak ada file .zip di repo. Upload ZIP-nya dulu."
+            exit 1
+          }
+          Expand-Archive -Path $zip.FullName -DestinationPath src -Force
 
       - uses: actions/setup-python@v5
         with:
